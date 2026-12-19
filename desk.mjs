@@ -3,6 +3,7 @@ import {existsSync,readFileSync,writeFileSync,mkdirSync,renameSync,lstatSync} fr
 import {homedir} from 'node:os'
 import {dirname,join} from 'node:path'
 import {spawnSync} from 'node:child_process'
+import {fileURLToPath} from 'node:url'
 import {snapshot} from './desk-core/snapshot.mjs'
 
 const home=homedir(),base=join(process.env.XDG_CONFIG_HOME||join(home,'.config'),'opencode')
@@ -44,7 +45,8 @@ function configure(remove){
     cfg.plugins=[...before,...entries.filter(v=>!before.includes(v))]
     const added=[...new Set([...(owned?.added||[]),...entries.filter(v=>!before.includes(v))])]
     for(const {path,data} of staged)if(!existsSync(path))save(path,data)
-    save(receipt,JSON.stringify({added}))
+    const source=dirname(fileURLToPath(import.meta.url))
+    save(receipt,JSON.stringify({added,source:existsSync(join(source,'.git'))?source:null}))
   }
   if(JSON.stringify(before)!==JSON.stringify(cfg.plugins)){
     if(raw!==null){

@@ -2,6 +2,47 @@ const plugin=require('@opencode/plugin'),ui=require('@opencode/ui')
 module.exports=plugin.defineWindow(ctx=>{
   const server=ctx.GetService('Server'),sessions=ctx.GetService('Sessions'),layout=ctx.GetService('Layout')
   const signal=ctx.CreateSignal(),fire=()=>signal.Fire()
+  const toast=ctx.GetService('Toast')
+  let checking=false,installing=false,offer=null,shown='',laterUntil=0
+  async function updateRpc(method,input,timeout){
+    const r=await server.RpcAsync('opencode-desk-core',method,input,{server:'local',timeout})
+    const value=r.json?.output||r.json?.data?.output||r.json?.data||r.json
+    if(!r.ok||!value?.text)throw Error()
+    return value.text
+  }
+  async function apply(revision){
+    if(installing||!server.IsLocal()||revision!==shown)return
+    installing=true;offer=null;shown=''
+    const progress=toast.Show({variant:'loading',title:'Обновляем OpenCode Desk…',persistent:true})
+    try{
+      const result=await updateRpc('applyUpdate',{revision},135)
+      if(result!=='updated')throw Error()
+      toast.Show({variant:'success',title:'OpenCode Desk обновлён',description:'Если изменения не видны, выполните /reload.'})
+    }catch{
+      toast.Show({variant:'error',title:'Не удалось подтвердить обновление Desk',description:'Проверьте подключение и локальные правки. Повторите /desk-update.',duration:12})
+    }finally{progress?.Dismiss();installing=false}
+  }
+  async function check(manual=false){
+    if(!toast||checking||installing||!server.IsLocal()||(!manual&&Date.now()<laterUntil))return
+    checking=true
+    try{
+      const result=await updateRpc('checkUpdate',{},50)
+      if(!server.IsLocal())return
+      if(result==='current'||result==='manual'){
+        offer?.Dismiss();offer=null;shown=''
+        if(manual)toast.Show({title:result==='current'?'OpenCode Desk уже обновлён':'Для обновления установите Desk из Git через node desk.mjs install'})
+        return
+      }
+      if(!/^[a-f0-9]{40}$/.test(result))throw Error()
+      if(!manual&&shown===result)return
+      offer?.Dismiss();shown=result
+      offer=toast.Show({title:'Доступно обновление OpenCode Desk',description:`GitHub · main · ${result.slice(0,7)}`,persistent:true,actions:[
+        {label:'Обновить',variant:'primary',run:()=>apply(result)},
+        {label:'Позже',variant:'secondary',run:()=>{laterUntil=Date.now()+86400000;shown='';offer=null}}
+      ]})
+    }catch{if(manual)toast.Show({variant:'error',title:'Не удалось проверить обновления Desk'})}
+    finally{checking=false}
+  }
   let tab='limits',data={},busy=false
   const text=(s,p={})=>ui.text(String(s),{size:12,wrap:true,...p})
   const note=s=>text(s,{color:'text-weak',size:11})
@@ -61,6 +102,8 @@ module.exports=plugin.defineWindow(ctx=>{
   ctx.AddSettingsPage({id:'opencode-desk',title:'OpenCode Desk',description:'ChatGPT, чаты и расходы',render})
   ctx.AddTitlebarItem({id:'desk',show:()=>{signal.Version();const n=chats().filter(waiting).length;return {icon:'gauge',title:'OpenCode Desk',label:n?`Ждут ${n}`:server.IsLocal()&&data.at?`Desk · ${accounts().filter(a=>!rank(a)).length}/${accounts().length}`:'Desk'}},run:open})
   ctx.AddCommand({id:'desk',title:'OpenCode Desk',slash:{name:'desk'},run:open})
+  ctx.AddCommand({id:'desk-update',title:'OpenCode Desk · Проверить обновления',slash:{name:'desk-update'},run:()=>check(true)})
+  if(toast){check();setInterval(()=>check(),6*60*60*1000)}
   sessions.Changed?.Connect(fire);sessions.RoutedChanged?.Connect(fire)
   load()
 })

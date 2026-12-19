@@ -7,6 +7,28 @@ import {spawnSync} from 'node:child_process'
 import vm from 'node:vm'
 import {snapshot} from '../desk-core/snapshot.mjs'
 
+test('native notification defers, checks manually and applies only the displayed revision',async()=>{
+  const notices=[],calls=[],commands={},timers=[]
+  let local=true
+  const revision='b'.repeat(40)
+  const server={IsLocal:()=>local,RpcAsync:async(_,method,args)=>{
+    calls.push([method,args.revision]);return {ok:true,json:{output:{text:method==='checkUpdate'?revision:method==='applyUpdate'?'updated':'{}'}}}
+  }}
+  const services={Server:server,Sessions:{},Toast:{Show:s=>{notices.push(s);return {Dismiss(){}}}}}
+  const api={GetService:k=>services[k],CreateSignal:()=>({Fire(){}}),AddPanel(){},AddCommand:c=>commands[c.id]=c,AddTitlebarItem(){},AddSettingsPage(){}}
+  vm.runInNewContext(readFileSync('desk/gui/init.js','utf8'),{module:{},require:k=>k==='@opencode/ui'?{}:{defineWindow:f=>f(api)},setInterval:f=>timers.push(f)})
+  await new Promise(r=>setImmediate(r))
+  assert.equal(notices.length,1)
+  const offer=notices[0];assert.equal(offer.persistent,true)
+  assert.equal(offer.actions[0].label,'Обновить');assert.equal(offer.actions[1].label,'Позже')
+  offer.actions[1].run();await timers[0]()
+  assert.equal(notices.length,1);assert.ok(!calls.some(([m])=>m==='applyUpdate'))
+  await commands['desk-update'].run();assert.equal(notices.length,2)
+  await notices[1].actions[0].run()
+  assert.deepEqual(calls.at(-1),['applyUpdate',revision]);assert.equal(notices.at(-1).variant,'success')
+  local=false;await commands['desk-update'].run();assert.equal(calls.at(-1)[0],'applyUpdate')
+})
+
 const sample={accounts:[{email:'private',limits:[{windowMinutes:300,leftPercent:80},{windowMinutes:10080,usedPercent:100}]},{limits:[]},{limits:[{windowMinutes:300,leftPercent:65},{windowMinutes:10080,leftPercent:39}]}]}
 test('only allowlisted numbers leave the adapter; unknown is not ready',()=>{
   const rows=snapshot(sample).accounts

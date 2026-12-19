@@ -18,7 +18,7 @@ finish() {
   local rc=$? f
   trap - EXIT
   set +e
-  if ((rc)); then
+  if ((rc && ${#changed[@]})); then
     for f in "${changed[@]}"; do
       cp "$backup/$f" "$root/$f" || echo "Restore manually: $backup/$f" >&2
     done
@@ -33,6 +33,7 @@ clean
 old=$(git rev-parse HEAD)
 git fetch --no-tags --no-recurse-submodules https://github.com/Denisdesigner123/opencode-desk.git refs/heads/main
 new=$(git rev-parse --verify 'FETCH_HEAD^{commit}')
+[[ $# == 0 || $1 == "$new" ]] || fail 'New revision available; check again before updating'
 git merge-base --is-ancestor "$old" "$new" || fail 'History diverged; stopping'
 [[ $old != "$new" ]] || { echo 'Already current'; exit 0; }
 files=(desk/package.json desk/gui/plugin.toml desk/gui/init.js desk-core/package.json desk-core/index.ts desk-footer/plugin.toml desk-footer/init.js)
