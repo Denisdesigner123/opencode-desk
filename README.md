@@ -8,6 +8,7 @@
 
 ```bash
 sudo pacman -S --needed git nodejs npm
+cd "$HOME"
 git clone https://github.com/Denisdesigner123/opencode-desk.git
 cd opencode-desk
 node --test
@@ -36,6 +37,27 @@ Desk не принимает пароли или OAuth-коды. За вход, 
 ```
 
 `node desk.mjs uninstall` исключает из конфигурации регистрации, добавленные установщиком. Файлы, резервные копии и аккаунты остаются на диске. При ручной установке отмените регистрацию вручную. Для обновления сохраните свои правки и сравните файлы перед ручной заменой.
+
+## Автообновление на Arch Linux (по желанию)
+
+После обычной установки из Git можно включить ежедневное обновление **из ветки `main`**. Доверяйте этой ветке как исполняемому коду: изменения попадают в плагины без ручного подтверждения, подписи коммитов не проверяются. По умолчанию таймер выключен. Для архива ZIP автоматического обновления нет.
+
+```bash
+cd "$HOME/opencode-desk"
+bash update.sh
+units="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+mkdir -p "$units"
+cp -n systemd/opencode-desk-update.{service,timer} "$units/"
+systemctl --user daemon-reload
+systemctl --user enable --now opencode-desk-update.timer
+systemctl --user list-timers opencode-desk-update.timer
+```
+
+Если клонировали первую версию до появления `update.sh`, сначала выполните `git pull --ff-only origin main` в чистой копии. Для другого пути измените `WorkingDirectory` в копии `.service` перед `daemon-reload`. Таймер запускается около полуночи с задержкой до 30 минут. Пропущенный запуск выполняется при следующей активации таймера. `bash update.sh` из корня репозитория запускает обновление вручную. Журнал: `journalctl --user -u opencode-desk-update.service -n 30`.
+
+Скрипт проверяет наличие установки, чистоту рабочей копии, возможность fast-forward и совпадение установленных файлов с текущим коммитом. При расхождениях останавливается. Перед заменой сохраняет семь файлов в `${XDG_STATE_HOME:-$HOME/.local/state}/opencode-desk/backups/`. При ошибке замены пытается восстановить их. Конфигурация, аккаунты, версия OAuth-плагина и сами файлы systemd автоматически не меняются. После жёсткого прерывания проверьте файлы по резервной копии и наличие каталога `update.lock` рядом с `backups`.
+
+Для отключения и перед `node desk.mjs uninstall` выполните `systemctl --user disable --now opencode-desk-update.timer` и дождитесь завершения активного обновления.
 
 ## Проверки и ограничения
 
