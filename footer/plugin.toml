@@ -1,0 +1,6 @@
+id = "desk-footer"
+name = "Desk · стоимость ответа"
+version = "0.1.0"
+contract = "1.20"
+capabilities = []
+entry = "init.js"

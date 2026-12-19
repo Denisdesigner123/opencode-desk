@@ -1,0 +1,10 @@
+node_modules/
+.env*
+*.log
+*.bak
+*.jsonl
+*.db*
+opencode.json*
+*accounts*.json
+quota.json
+.DS_Store
