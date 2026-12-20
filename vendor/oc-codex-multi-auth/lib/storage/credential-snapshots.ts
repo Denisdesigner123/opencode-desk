@@ -39,7 +39,7 @@ import { isKeychainOptInEnabled } from "./keychain.js";
 import {
   assertTestRunNeverTouchesRealHome,
   TEST_HOME_ESCAPE_CODE,
-} from "./test-home-guard.js";
+} from "./storage-write-guard.js";
 import type { AccountStorageV3 } from "./migrations.js";
 import type { FlaggedAccountStorageV1 } from "./flagged.js";
 

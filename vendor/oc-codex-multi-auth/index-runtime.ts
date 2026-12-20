@@ -182,7 +182,7 @@ import {
 	type FlaggedAccountMetadataV1,
 } from "./lib/storage.js";
 import { getWorkspaceIdentityKey } from "./lib/storage/identity.js";
-import { TEST_HOME_ESCAPE_CODE } from "./lib/storage/test-home-guard.js";
+import { TEST_HOME_ESCAPE_CODE } from "./lib/storage/storage-write-guard.js";
 import {
 	createCodexHeaders,
 	extractRequestUrl,

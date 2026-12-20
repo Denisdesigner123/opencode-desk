@@ -96,7 +96,7 @@ lib/
 | Dedup/merge | `storage/identity.ts` | identity-key hierarchy (org + account + user ids, then refreshToken) |
 | Flagged accounts | `storage/flagged.ts` | deactivated metadata beside the accounts file; keychain-aware, JSON fallback on lock failure |
 | Backups/import/export | `storage/backup.ts`, `storage/export-import.ts`, `storage/credential-snapshots.ts` | timestamped backups, dry-run import preview, pre-write snapshots with prefix-scoped retention |
-| Test-home write guard | `storage/test-home-guard.ts` | refuses storage writes inside the real home during vitest |
+| Test-home write guard | `storage/storage-write-guard.ts` | refuses storage writes inside the real home during vitest |
 | Model families + prompts | `prompts/codex.ts` | `MODEL_FAMILIES`, template fetch/ETag cache, `instructions_template` rendering |
 | Prompt fallback | `prompts/codex-instructions.ts` | `BUNDLED_CODEX_INSTRUCTIONS` — last resort when fetch fails with no cache |
 | Bridge prompts | `prompts/codex-opencode-bridge.ts` | legacy OpenCode→Codex tool remapping instructions |

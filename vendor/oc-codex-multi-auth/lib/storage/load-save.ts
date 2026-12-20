@@ -45,7 +45,7 @@ import { getConfigDir } from "./paths.js";
 import {
   assertTestRunNeverTouchesRealHome,
   TEST_HOME_ESCAPE_CODE,
-} from "./test-home-guard.js";
+} from "./storage-write-guard.js";
 import {
   getCredentialArtifactRetentionLimit,
   pruneStorageArtifacts,
