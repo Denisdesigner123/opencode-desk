@@ -4,14 +4,15 @@ import {homedir} from 'node:os'
 import {dirname,join} from 'node:path'
 import {spawnSync} from 'node:child_process'
 import {fileURLToPath} from 'node:url'
-import {snapshot} from './desk-core/snapshot.mjs'
+import {readQuota} from './desk-core/quota-source.mjs'
+import {quoteWinArgs} from './desk-core/win-args.mjs'
 
 const home=homedir(),base=join(process.env.XDG_CONFIG_HOME||join(home,'.config'),'opencode')
 const cache=join(process.env.XDG_CACHE_HOME||join(home,'.cache'),'opencode-desk')
 const config=join(base,'opencode.json'), receipt=join(base,'.opencode-desk-install.json')
-const oauth='oc-codex-multi-auth@6.35.0'
 const files=['desk/package.json','desk/gui/plugin.toml','desk/gui/init.js','desk-core/package.json','desk-core/index.ts','desk-footer/plugin.toml','desk-footer/init.js']
 const dirs=['desk','desk-core','desk-footer']
+const usage='Usage: node desk.mjs install | uninstall | login | accounts | switch <N> | refresh [--stdin]'
 function save(path,value){
   mkdirSync(dirname(path),{recursive:true,mode:0o700})
   const tmp=path+'.tmp-'+process.pid
@@ -29,10 +30,9 @@ function configure(remove){
   const entries=dirs.map(d=>'./plugins/'+d)
   if(remove){
     if(!owned)return
-    cfg.plugins=before.filter(v=>!owned.added.includes(v)||![oauth,...entries].includes(v))
+    cfg.plugins=before.filter(v=>!owned.added.includes(v)||!entries.includes(v))
   }else{
     if(before.some(v=>/plugins\/(control-center|limits-panel)(\/|$)/.test(String(v))))throw Error('Existing custom GUI detected; use manual registration')
-    if(!before.some(v=>/^oc-codex-multi-auth(@|$)/.test(String(Array.isArray(v)?v[0]:v))))entries.push(oauth)
     for(const dir of dirs){
       const path=join(base,'plugins',dir)
       if(existsSync(path)&&(!owned||!lstatSync(path).isDirectory()))throw Error('Existing plugin directory; refusing overwrite')
@@ -43,10 +43,10 @@ function configure(remove){
       return {path,data}
     })
     cfg.plugins=[...before,...entries.filter(v=>!before.includes(v))]
-    const added=[...new Set([...(owned?.added||[]),...entries.filter(v=>!before.includes(v))])]
+    const added=entries.filter(v=>!before.includes(v)||owned?.added?.includes(v))
     for(const {path,data} of staged)if(!existsSync(path))save(path,data)
     const source=dirname(fileURLToPath(import.meta.url))
-    save(receipt,JSON.stringify({added,source:existsSync(join(source,'.git'))?source:null}))
+    save(receipt,JSON.stringify({added,source:existsSync(join(source,'.git'))?source:null,node:process.execPath}))
   }
   if(JSON.stringify(before)!==JSON.stringify(cfg.plugins)){
     if(raw!==null){
@@ -58,24 +58,68 @@ function configure(remove){
   if(remove)save(receipt,JSON.stringify({added:[]}))
   console.log(remove?'Desk unregistered. Installed files and account data retained.':'Desk registered. Next: node desk.mjs login')
 }
-function main(cmd){
-  if(cmd==='install'||cmd==='uninstall')return configure(cmd==='uninstall')
-  if(cmd==='login'){
-    const r=spawnSync('opencode',['auth','login','openai'],{stdio:'inherit'})
-    if(r.status!==0)throw Error('OpenCode login unavailable or cancelled')
-    return
+function host(args,options={}){
+  const result=spawnSync('opencode',args,{encoding:'utf8',...options})
+  if(process.platform==='win32'&&['ENOENT','EINVAL'].includes(result.error?.code))
+    return spawnSync('opencode',quoteWinArgs(args),{encoding:'utf8',...options,shell:true})
+  return result
+}
+function accountsRpc(method,input){
+  const r=host(['api','post','/api/rpc/oc-codex-multi-auth/'+method,'--data',JSON.stringify({input})],{timeout:15000})
+  if(r.error||r.status!==0)throw Error('OpenCode API unavailable or oc-codex-multi-auth inactive')
+  let parsed
+  try{parsed=JSON.parse(r.stdout)}catch{throw Error('Invalid RPC response')}
+  return parsed?.output??parsed?.data?.output??parsed?.data??parsed
+}
+function listAccounts(){
+  const raw=accountsRpc('listAccounts',{})
+  if(!Array.isArray(raw))throw Error('Invalid account list')
+  const rows=raw.map(item=>{
+    if(!item||typeof item!=='object'||!Number.isSafeInteger(item.index)||item.index<1)return null
+    return {index:item.index,active:item.active===true,enabled:item.enabled!==false}
+  }).filter(Boolean).sort((a,b)=>a.index-b.index)
+  if(!rows.length){console.log('Аккаунты не найдены. Добавить: node desk.mjs login');return}
+  console.log('Аккаунты ChatGPT:')
+  for(const row of rows)console.log(`#${row.index}  ${row.active?'активен':row.enabled?'доступен':'отключён'}`)
+}
+function switchAccount(index){
+  const result=accountsRpc('switchAccount',{index})
+  const kind=result?.kind
+  if(kind==='ok'){console.log(`Активный аккаунт: #${index}`);return}
+  const messages={
+    invalid:`Аккаунт #${index} не найден`,
+    disabled:`Аккаунт #${index} отключён`,
+    'saved-disabled':`Аккаунт #${index} сохранён как отключённый`,
+    changed:'Список аккаунтов изменился; повторите',
+    'save-failed':'Не удалось сохранить выбор'
+  }
+  throw Error(messages[kind]||'Не удалось переключить аккаунт')
+}
+async function main(cmd,...args){
+  if(cmd==='install'||cmd==='uninstall'||cmd==='login'){
+    if(args.length)throw Error('Unexpected arguments')
+    if(cmd==='login'){
+      const r=host(['auth','login','openai'],{stdio:'inherit'})
+      if(r.status!==0)throw Error('OpenCode login unavailable or cancelled')
+      return
+    }
+    return configure(cmd==='uninstall')
+  }
+  if(cmd==='accounts'){
+    if(args.length)throw Error('Unexpected arguments')
+    return listAccounts()
+  }
+  if(cmd==='switch'){
+    if(args.length!==1||!/^[1-9]\d{0,5}$/.test(args[0]))throw Error('Usage: node desk.mjs switch <N>')
+    return switchAccount(Number(args[0]))
   }
   if(cmd==='refresh'){
+    if(args.length>1||(args.length===1&&args[0]!=='--stdin'))throw Error('Unexpected arguments')
     mkdirSync(cache,{recursive:true,mode:0o700})
-    const r=spawnSync('npm',['exec','--yes','--package='+oauth,'--','oc-codex-multi-auth','limits','--json'],{cwd:cache,encoding:'utf8',timeout:120000})
-    let data
-    try{
-      const payload=JSON.parse(r.stdout)
-      if(r.status!==0&&!(r.status===1&&payload.command==='limits'&&payload.accounts?.some(a=>a.limits?.length)))throw Error()
-      data=snapshot(payload)
-    }catch{throw Error('Quota unavailable. Previous snapshot retained.')}
+    const data=await readQuota(args[0]==='--stdin',cache)
     save(join(cache,'quota.json'),JSON.stringify(data));console.log(`Snapshot updated: ${data.accounts.length} accounts`);return
   }
-  throw Error('Usage: node desk.mjs install | login | refresh | uninstall')
+  if(cmd==='help'||cmd==='--help'||cmd==='-h'){console.log(usage);return}
+  throw Error(usage)
 }
-try{main(process.argv[2])}catch(e){console.error(e instanceof SyntaxError?'Invalid metadata':e.message);process.exitCode=1}
+try{await main(...process.argv.slice(2))}catch(e){console.error(e instanceof SyntaxError?'Invalid metadata':e.message);process.exitCode=1}

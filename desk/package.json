@@ -1,1 +1,1 @@
-{"name":"opencode-desk","version":"0.1.0","type":"commonjs","exports":{"./gui-experimental":"./gui/plugin.toml"}}
+{"name":"opencode-desk","version":"0.2.0","type":"commonjs","exports":{"./gui-experimental":"./gui/plugin.toml"}}
