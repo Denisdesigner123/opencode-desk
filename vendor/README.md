@@ -8,4 +8,4 @@
 - License: MIT (see `oc-codex-multi-auth/LICENSE`; copyright ndycode)
 - Copied: 2026-12-20
 
-This directory contains the upstream source tree as-is for further rework inside OpenCode Desk. Desk does not yet import or install this vendored copy automatically; the existing `oc-codex-multi-auth` package/runtime remains authoritative until the integration is implemented and verified.
+This directory contains the upstream source tree for further rework inside OpenCode Desk. The upstream `test/` directory is intentionally not vendored: its 231 `.test.ts` files are picked up by the root `node --test` discovery and require upstream dev dependencies; fetch them from the upstream tag when running the upstream suite. Desk does not yet import or install this vendored copy automatically; the existing `oc-codex-multi-auth` package/runtime remains authoritative until the integration is implemented and verified.
