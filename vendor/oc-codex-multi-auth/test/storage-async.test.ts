@@ -1,0 +1,399 @@
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { promises as fs } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import {
+  loadAccounts,
+  saveAccounts,
+  clearAccounts,
+  normalizeAccountStorage,
+  deduplicateAccounts,
+  deduplicateAccountsByEmail,
+  getStoragePath,
+  StorageError,
+  type AccountStorageV3,
+} from "../lib/storage.js";
+
+describe("Storage Module - Async Operations", () => {
+  let testDir: string;
+  let originalGetStoragePath: typeof getStoragePath;
+
+  beforeEach(async () => {
+    testDir = join(tmpdir(), `storage-test-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+    await fs.mkdir(testDir, { recursive: true });
+  });
+
+  afterEach(async () => {
+    try {
+      await fs.rm(testDir, { recursive: true, force: true });
+    } catch {}
+  });
+
+  describe("normalizeAccountStorage", () => {
+    it("returns null for non-object input", () => {
+      expect(normalizeAccountStorage(null)).toBeNull();
+      expect(normalizeAccountStorage(undefined)).toBeNull();
+      expect(normalizeAccountStorage("string")).toBeNull();
+      expect(normalizeAccountStorage(123)).toBeNull();
+      expect(normalizeAccountStorage([])).toBeNull();
+    });
+
+    it("returns null for non-numeric version markers (tolerant of corrupt input)", () => {
+      // Non-numeric version bypasses the forward-compat guard (numeric only)
+      // and the V2 detector (literal 2), falling through to the legacy
+      // unknown-version bucket. V2 has its own dedicated contract in
+      // test/storage-v2-migration.test.ts — it now throws, not returns null.
+      expect(normalizeAccountStorage({ version: "99", accounts: [], activeIndex: 0 })).toBeNull();
+      expect(normalizeAccountStorage({ version: "weird", accounts: [], activeIndex: 0 })).toBeNull();
+    });
+
+    it("throws UNSUPPORTED_SCHEMA_VERSION for future numeric versions", () => {
+      // Silently returning null for a future schema would let a downgraded
+      // plugin wipe the user's real credentials on the next save, so the
+      // guard has to surface the failure instead.
+      expect(() =>
+        normalizeAccountStorage({ version: 99, accounts: [], activeIndex: 0 }),
+      ).toThrowError(StorageError);
+    });
+
+    it("returns null for invalid accounts array", () => {
+      expect(normalizeAccountStorage({ version: 3, accounts: "not-array", activeIndex: 0 })).toBeNull();
+      expect(normalizeAccountStorage({ version: 3, accounts: null, activeIndex: 0 })).toBeNull();
+    });
+
+    it("normalizes valid v3 storage", () => {
+      const input: AccountStorageV3 = {
+        version: 3,
+        accounts: [
+          { refreshToken: "token1", addedAt: 1000, lastUsed: 2000 },
+          { refreshToken: "token2", addedAt: 1500, lastUsed: 2500 },
+        ],
+        activeIndex: 0,
+      };
+
+      const result = normalizeAccountStorage(input);
+      expect(result).not.toBeNull();
+      expect(result?.version).toBe(3);
+      expect(result?.accounts.length).toBe(2);
+    });
+
+    it("migrates v1 storage to v3", () => {
+      const v1Input = {
+        version: 1,
+        accounts: [
+          { refreshToken: "token1", addedAt: 1000, lastUsed: 2000, rateLimitResetTime: Date.now() + 60000 },
+        ],
+        activeIndex: 0,
+      };
+
+      const result = normalizeAccountStorage(v1Input);
+      expect(result).not.toBeNull();
+      expect(result?.version).toBe(3);
+      expect(result?.accounts[0]).toBeDefined();
+    });
+
+    it("filters out accounts without refresh tokens", () => {
+      const input = {
+        version: 3,
+        accounts: [
+          { refreshToken: "valid-token", addedAt: 1000, lastUsed: 2000 },
+          { refreshToken: "", addedAt: 1000, lastUsed: 2000 },
+          { refreshToken: "   ", addedAt: 1000, lastUsed: 2000 },
+          { addedAt: 1000, lastUsed: 2000 },
+        ],
+        activeIndex: 0,
+      };
+
+      const result = normalizeAccountStorage(input);
+      expect(result?.accounts.length).toBe(1);
+      expect(result?.accounts[0]?.refreshToken).toBe("valid-token");
+    });
+
+    it("clamps activeIndex to valid range", () => {
+      const input = {
+        version: 3,
+        accounts: [
+          { refreshToken: "token1", addedAt: 1000, lastUsed: 2000 },
+          { refreshToken: "token2", addedAt: 1500, lastUsed: 2500 },
+        ],
+        activeIndex: 999,
+      };
+
+      const result = normalizeAccountStorage(input);
+      expect(result?.activeIndex).toBeLessThan(2);
+    });
+
+    it("handles negative activeIndex", () => {
+      const input = {
+        version: 3,
+        accounts: [
+          { refreshToken: "token1", addedAt: 1000, lastUsed: 2000 },
+        ],
+        activeIndex: -5,
+      };
+
+      const result = normalizeAccountStorage(input);
+      expect(result?.activeIndex).toBe(0);
+    });
+
+    it("drops an org-derived label an older build generated", () => {
+      const input = {
+        version: 3,
+        accounts: [
+          {
+            refreshToken: "token1",
+            accountId: "acct_9f21c487c4",
+            accountLabel: "DreamHost API (role:owner) [id:c487c4]",
+            email: "personal@example.com",
+            addedAt: 1000,
+            lastUsed: 2000,
+          },
+        ],
+        activeIndex: 0,
+      };
+
+      const result = normalizeAccountStorage(input);
+      expect(result).not.toBeNull();
+      const account = result!.accounts[0]!;
+      expect(account).not.toHaveProperty("accountLabel");
+      expect(account.email).toBe("personal@example.com");
+      expect(account.refreshToken).toBe("token1");
+    });
+
+    it("keeps a label the user set with codex-label", () => {
+      const input = {
+        version: 3,
+        accounts: [
+          { refreshToken: "token1", accountLabel: "Work", addedAt: 1000, lastUsed: 2000 },
+          { refreshToken: "token2", accountLabel: "", addedAt: 1000, lastUsed: 2000 },
+          { refreshToken: "token3", addedAt: 1000, lastUsed: 2000 },
+        ],
+        activeIndex: 0,
+      };
+
+      const result = normalizeAccountStorage(input);
+      expect(result).not.toBeNull();
+      expect(result!.accounts[0]!.accountLabel).toBe("Work");
+      expect(result!.accounts[1]!.accountLabel).toBe("");
+      expect(result!.accounts[2]!).not.toHaveProperty("accountLabel");
+    });
+
+    it("keeps a user label that ends in a bracketed id of its own", () => {
+      // `codex-label` accepts any string, so the trailing `[id:…]` marker is
+      // not on its own proof the plugin wrote the label. Only a marker
+      // holding this account's own id suffix is, and deleting is not
+      // reversible.
+      const input = {
+        version: 3,
+        accounts: [
+          {
+            refreshToken: "token1",
+            accountId: "acct_9f21c487c4",
+            accountLabel: "Work [id:mine]",
+            addedAt: 1000,
+            lastUsed: 2000,
+          },
+          {
+            refreshToken: "token2",
+            accountId: "acct_0000abcdef",
+            accountLabel: "Personal [id:c487c4]",
+            addedAt: 1000,
+            lastUsed: 2000,
+          },
+          {
+            // No stored id to compare the marker against, so nothing is
+            // provably generated and the label stays.
+            refreshToken: "token3",
+            accountLabel: "Legacy [id:c487c4]",
+            addedAt: 1000,
+            lastUsed: 2000,
+          },
+        ],
+        activeIndex: 0,
+      };
+
+      const result = normalizeAccountStorage(input);
+      expect(result).not.toBeNull();
+      expect(result!.accounts[0]!.accountLabel).toBe("Work [id:mine]");
+      expect(result!.accounts[1]!.accountLabel).toBe("Personal [id:c487c4]");
+      expect(result!.accounts[2]!.accountLabel).toBe("Legacy [id:c487c4]");
+    });
+
+    it("preserves per-family active indices", () => {
+      const input: AccountStorageV3 = {
+        version: 3,
+        accounts: [
+          { refreshToken: "token1", addedAt: 1000, lastUsed: 2000 },
+          { refreshToken: "token2", addedAt: 1500, lastUsed: 2500 },
+          { refreshToken: "token3", addedAt: 2000, lastUsed: 3000 },
+        ],
+        activeIndex: 0,
+        activeIndexByFamily: {
+          "codex": 1,
+          "gpt-5.1": 2,
+        },
+      };
+
+      const result = normalizeAccountStorage(input);
+      expect(result?.activeIndexByFamily?.["codex"]).toBe(1);
+      expect(result?.activeIndexByFamily?.["gpt-5.1"]).toBe(2);
+    });
+
+    it("deduplicates accounts by refresh token", () => {
+      const input = {
+        version: 3,
+        accounts: [
+          { refreshToken: "same-token", addedAt: 1000, lastUsed: 2000 },
+          { refreshToken: "same-token", addedAt: 1500, lastUsed: 3000 },
+          { refreshToken: "different-token", addedAt: 1000, lastUsed: 2000 },
+        ],
+        activeIndex: 0,
+      };
+
+      const result = normalizeAccountStorage(input);
+      expect(result?.accounts.length).toBe(2);
+    });
+
+    it("deduplicates accounts by email", () => {
+      const input = {
+        version: 3,
+        accounts: [
+          { refreshToken: "token1", email: "user@example.com", addedAt: 1000, lastUsed: 2000 },
+          { refreshToken: "token2", email: "user@example.com", addedAt: 1500, lastUsed: 3000 },
+        ],
+        activeIndex: 0,
+      };
+
+      const result = normalizeAccountStorage(input);
+      expect(result?.accounts.length).toBe(1);
+      expect(result?.accounts[0]?.lastUsed).toBe(3000);
+    });
+  });
+
+  describe("deduplicateAccounts", () => {
+    it("removes duplicate refresh tokens keeping newest", () => {
+      const accounts = [
+        { refreshToken: "token-a", lastUsed: 1000, addedAt: 100 },
+        { refreshToken: "token-a", lastUsed: 2000, addedAt: 200 },
+        { refreshToken: "token-b", lastUsed: 1500, addedAt: 150 },
+      ];
+
+      const result = deduplicateAccounts(accounts);
+      expect(result.length).toBe(2);
+
+      const tokenA = result.find((a) => a.refreshToken === "token-a");
+      expect(tokenA?.lastUsed).toBe(2000);
+    });
+
+    it("uses addedAt as tiebreaker when lastUsed is equal", () => {
+      const accounts = [
+        { refreshToken: "token-a", lastUsed: 1000, addedAt: 100 },
+        { refreshToken: "token-a", lastUsed: 1000, addedAt: 200 },
+      ];
+
+      const result = deduplicateAccounts(accounts);
+      expect(result.length).toBe(1);
+      expect(result[0]?.addedAt).toBe(200);
+    });
+
+    it("handles accountId deduplication", () => {
+      const accounts = [
+        { refreshToken: "token1", accountId: "acc-1", lastUsed: 1000 },
+        { refreshToken: "token2", accountId: "acc-1", lastUsed: 2000 },
+      ];
+
+      const result = deduplicateAccounts(accounts);
+      expect(result.length).toBe(1);
+      expect(result[0]?.lastUsed).toBe(2000);
+    });
+
+    it("returns empty array for empty input", () => {
+      expect(deduplicateAccounts([])).toEqual([]);
+    });
+  });
+
+  describe("deduplicateAccountsByEmail", () => {
+    it("removes duplicate emails keeping newest", () => {
+      const accounts = [
+        { email: "user@example.com", lastUsed: 1000, addedAt: 100 },
+        { email: "user@example.com", lastUsed: 2000, addedAt: 200 },
+        { email: "other@example.com", lastUsed: 1500, addedAt: 150 },
+      ];
+
+      const result = deduplicateAccountsByEmail(accounts);
+      expect(result.length).toBe(2);
+
+      const user = result.find((a) => a.email === "user@example.com");
+      expect(user?.lastUsed).toBe(2000);
+    });
+
+    it("preserves accounts without email", () => {
+      const accounts = [
+        { email: undefined, lastUsed: 1000 },
+        { email: undefined, lastUsed: 2000 },
+        { email: "user@example.com", lastUsed: 1500 },
+      ];
+
+      const result = deduplicateAccountsByEmail(accounts as any);
+      expect(result.length).toBe(3);
+    });
+
+    it("handles whitespace in emails", () => {
+      const accounts = [
+        { email: "  user@example.com  ", lastUsed: 1000 },
+        { email: "user@example.com", lastUsed: 2000 },
+      ];
+
+      const result = deduplicateAccountsByEmail(accounts);
+      expect(result.length).toBe(1);
+    });
+
+    it("returns empty array for empty input", () => {
+      expect(deduplicateAccountsByEmail([])).toEqual([]);
+    });
+  });
+
+  describe("getStoragePath", () => {
+    it("returns path ending with oc-codex-multi-auth-accounts.json", () => {
+      const path = getStoragePath();
+      expect(path).toMatch(/oc-codex-multi-auth-accounts\.json$/);
+    });
+
+    it("returns path containing .opencode directory", () => {
+      const path = getStoragePath();
+      expect(path).toContain(".opencode");
+    });
+  });
+
+  describe("Concurrent operations (mutex)", () => {
+    it("handles rapid sequential saves without corruption", async () => {
+      const testPath = join(testDir, "test-accounts.json");
+      
+      const storage: AccountStorageV3 = {
+        version: 3,
+        accounts: [
+          { refreshToken: "token1", addedAt: 1000, lastUsed: 2000 },
+        ],
+        activeIndex: 0,
+      };
+
+      await fs.mkdir(testDir, { recursive: true });
+      await fs.writeFile(testPath, JSON.stringify(storage), "utf-8");
+      
+      const content = await fs.readFile(testPath, "utf-8");
+      const parsed = JSON.parse(content);
+      expect(parsed.version).toBe(3);
+    });
+
+    it("multiple concurrent writes complete without throwing", async () => {
+      const testPath = join(testDir, "concurrent-test.json");
+      
+      const writes = Array.from({ length: 10 }, async (_, i) => {
+        const data = { version: 3, accounts: [], activeIndex: i };
+        await fs.writeFile(testPath, JSON.stringify(data), "utf-8");
+      });
+
+      await expect(Promise.all(writes)).resolves.not.toThrow();
+    });
+  });
+});
